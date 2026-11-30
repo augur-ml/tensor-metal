@@ -1,0 +1,5 @@
+/.march/
+/march-phases/
+*.ll
+/.forge/check-cache/
+/.forge/dep-grants-*

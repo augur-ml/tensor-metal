@@ -1,0 +1,106 @@
+mod MiniLmMetalMatmul do
+  needs IO.Console
+  needs IO.Foreign
+  import Blas
+  import TensorMetal
+
+  pfn require_ok(result : Result(a, String)) : a do
+    match result do
+      Ok(value) -> value
+      Err(message) -> panic(message)
+    end
+  end
+
+  pfn matrix(rows : Int, cols : Int, element : Int -> Int -> Float) : NativeF32Arr do
+    NativeArray.from_list_f32(List.map(List.range(0, rows * cols), fn i -> element(i / cols, i % cols)))
+  end
+
+  pfn check_equal(name : String, actual : NativeF32Arr, expected : NativeF32Arr) : Unit do
+    let size = NativeArray.length_f32(expected)
+    if NativeArray.length_f32(actual) != size do
+      panic(name ++ " returned the wrong number of values")
+    else
+      List.each(List.range(0, size), fn i ->
+        if NativeArray.get_f32(actual, i) == NativeArray.get_f32(expected, i) do
+          ()
+        else
+          panic(name ++ " differs from Accelerate at index " ++ int_to_string(i))
+        end)
+    end
+  end
+
+  pfn repeat(left : Int, multiply : Unit -> Unit) : Unit do
+    if left == 0 do
+      ()
+    else
+      multiply(())
+      repeat(left - 1, multiply)
+    end
+  end
+
+  pfn measure(shape : String, runs : Int, modes : List((String, Unit -> Unit))) : Unit do
+    List.each(modes, fn mode ->
+      let (name, multiply) = mode
+      let start = System.monotonic_time()
+      repeat(runs, multiply)
+      let elapsed = System.monotonic_time() - start
+      println("GEMM " ++ shape ++ " " ++ name ++ " " ++ int_to_string(runs) ++ " " ++ int_to_string(elapsed)))
+  end
+
+  pfn sample(m : Int, k : Int, n : Int, runs : Int) : Unit do
+    let shape = int_to_string(m) ++ "x" ++ int_to_string(k) ++ "x" ++ int_to_string(n)
+    -- These binary fractions give exactly representable dot products at the tested sizes.
+    let a = matrix(m, k, fn (row, col) -> int_to_float(row % 7 * (-9) + col % 11 * 3) /. 128.0)
+    let b = matrix(n, k, fn (row, col) -> int_to_float(row % 13 * 13 - col % 17 * 11) /. 256.0)
+    let input = require_ok(TensorMetal.upload_f32(a, m, k))
+    let weights = require_ok(TensorMetal.upload_f32(b, n, k))
+    let accelerate = fn _ -> require_ok(Blas.matmul_transposed_rhs_f32(a, b, m, k, n))
+    let metal_host = fn _ -> require_ok(TensorMetal.matmul_transposed_rhs_f32(a, b, m, k, n))
+    let metal_resident = fn _ -> require_ok(TensorMetal.matmul_transposed_rhs(input, weights))
+    let metal_reuse_weights = fn _ ->
+      let activation = require_ok(TensorMetal.upload_f32(a, m, k))
+      let output = require_ok(TensorMetal.matmul_transposed_rhs(activation, weights))
+      require_ok(TensorMetal.download_f32(output))
+
+    let expected = accelerate(())
+    let resident = metal_resident(())
+    if TensorMetal.shape(resident) == (m, n) do
+      check_equal(shape ++ " metal_host", metal_host(()), expected)
+      check_equal(shape ++ " metal_resident", require_ok(TensorMetal.download_f32(resident)), expected)
+      check_equal(shape ++ " metal_reuse_weights", metal_reuse_weights(()), expected)
+    else
+      panic(shape ++ " resident Metal product has the wrong shape")
+    end
+
+    let cpu = ("accelerate", fn _ ->
+      let _ = accelerate(())
+      ())
+    let host = ("metal_host", fn _ ->
+      let _ = metal_host(())
+      ())
+    let gpu = ("metal_resident", fn _ ->
+      let _ = metal_resident(())
+      ())
+    let reused = ("metal_reuse_weights", fn _ ->
+      let _ = metal_reuse_weights(())
+      ())
+    List.each([cpu, host, gpu, reused], fn mode ->
+      let (_, multiply) = mode
+      repeat(32, multiply))
+    measure(shape, runs, [cpu, host, gpu, reused])
+    measure(shape, runs, [gpu, reused, cpu, host])
+    measure(shape, runs, [reused, gpu, host, cpu])
+  end
+
+  fn main() : Unit needs IO.Console, IO.Foreign do
+    if TensorMetal.available() do
+      println("GEMM shape mode runs milliseconds")
+      sample(1, 384, 384, 4000)
+      sample(32, 384, 384, 2500)
+      sample(128, 384, 384, 1500)
+      sample(128, 384, 1536, 750)
+    else
+      panic("Metal Performance Shaders is unavailable")
+    end
+  end
+end

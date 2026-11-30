@@ -1,0 +1,15 @@
+[package]
+name = "tensor_metal"
+version = "0.1.0"
+type = "lib"
+description = "FP32 matrix multiplication on Apple Metal"
+license = "MIT"
+
+[[ffi]]
+os = "macos"
+sources = ["native/tensor_metal.m"]
+link = ["-framework Foundation", "-framework CoreGraphics", "-framework Metal", "-framework MetalPerformanceShaders"]
+
+[[ffi]]
+os = "linux"
+sources = ["native/unavailable.c"]

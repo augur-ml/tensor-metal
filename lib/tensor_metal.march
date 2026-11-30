@@ -1,0 +1,122 @@
+mod TensorMetal do
+  cap verified
+  needs Ffi
+  needs IO.Foreign
+  needs IO.Foreign.Blocking
+
+  resource MetalStorage
+  opaque type Matrix = Resident(MetalStorage, Int, Int)
+
+  extern "tensor_metal" : Cap(Ffi) do
+    blocking fn metal_available_native() : Int = "march_tensor_metal_available"
+    blocking fn metal_matmul_native(a : NativeF32Arr, b : NativeF32Arr, m : Int, k : Int, n : Int,
+                                    transposed_rhs : Int) : Result(NativeF32Arr, String)
+      = "march_tensor_metal_matmul"
+    blocking fn metal_upload_native(values : NativeF32Arr, rows : Int, cols : Int)
+      : Result(MetalStorage, String) = "march_tensor_metal_upload"
+    blocking fn metal_download_native(value : MetalStorage)
+      : Result(NativeF32Arr, String) = "march_tensor_metal_download"
+    blocking fn metal_resident_matmul_native(left : MetalStorage, right : MetalStorage, transposed_rhs : Int)
+      : Result(MetalStorage, String) = "march_tensor_metal_resident_matmul"
+    blocking fn metal_project_many_native(left : MetalStorage, right : List(MetalStorage))
+      : Result(List(MetalStorage), String) = "march_tensor_metal_resident_project_many"
+  end
+
+  fn available() : Bool do
+    metal_available_native() == 1
+  end
+
+  doc """Multiply row-major [m,k] and [k,n] arrays on Metal."""
+  fn matmul_f32(a : NativeF32Arr, b : NativeF32Arr, m : Int, k : Int, n : Int) : Result(NativeF32Arr, String) do
+    metal_matmul_native(a, b, m, k, n, 0)
+  end
+
+  doc """Multiply with the right operand stored in row-major [n,k] order."""
+  fn matmul_transposed_rhs_f32(a : NativeF32Arr, b : NativeF32Arr, m : Int, k : Int, n : Int) : Result(NativeF32Arr, String) do
+    metal_matmul_native(a, b, m, k, n, 1)
+  end
+
+  doc """Positive 32-bit resident dimensions describe at least one element and fit in a March `Int`."""
+  @[lemma]
+  fn resident_extent_bounds(rows : {Int | _ > 0 && _ <= 2147483647},
+                            cols : {Int | _ > 0 && _ <= 2147483647})
+    : {Unit | rows * cols > 0 && rows * cols <= 4611686014132420609} do
+    ()
+  end
+
+  pfn upload_resident(values : NativeF32Arr, rows : {Int | _ > 0 && _ <= 2147483647},
+                      cols : {Int | _ > 0 && _ <= 2147483647}) : Result(Matrix, String) do
+    resident_extent_bounds(rows, cols)
+    if NativeArray.length_f32(values) == rows * cols do
+      let? storage = metal_upload_native(values, rows, cols)
+      Ok(Resident(storage, rows, cols))
+    else
+      Err("Metal matrix dimensions do not match the input length")
+    end
+  end
+
+  doc """Upload a nonempty FP32 matrix with one element for each row and column position."""
+  fn upload_f32(values : NativeF32Arr, rows : Int, cols : Int) : Result(Matrix, String) do
+    if rows > 0 && rows <= 2147483647 && cols > 0 && cols <= 2147483647 do
+      upload_resident(values, rows, cols)
+    else
+      Err("resident Metal matrix dimensions must be positive C integers")
+    end
+  end
+
+  fn shape(matrix : Matrix) : (Int, Int) do
+    match matrix do
+      Resident(_, rows, cols) -> (rows, cols)
+    end
+  end
+
+  fn download_f32(matrix : Matrix) : Result(NativeF32Arr, String) do
+    match matrix do
+      Resident(storage, _, _) -> metal_download_native(storage)
+    end
+  end
+
+  pfn multiply(left : Matrix, right : Matrix, transposed_rhs : Bool) : Result(Matrix, String) do
+    match (left, right) do
+      (Resident(a, rows, _), Resident(b, right_rows, right_cols)) ->
+        let (cols, transposed) = if transposed_rhs do (right_rows, 1) else (right_cols, 0) end
+        let? storage = metal_resident_matmul_native(a, b, transposed)
+        Ok(Resident(storage, rows, cols))
+    end
+  end
+
+  doc """Multiply resident matrices and keep the output in a Metal buffer."""
+  fn matmul(left : Matrix, right : Matrix) : Result(Matrix, String) do
+    multiply(left, right, false)
+  end
+
+  doc """Multiply resident matrices with the right operand stored in output-by-input order."""
+  fn matmul_transposed_rhs(left : Matrix, right : Matrix) : Result(Matrix, String) do
+    multiply(left, right, true)
+  end
+
+  pfn storage_of(matrix : Matrix) : MetalStorage do
+    match matrix do
+      Resident(storage, _, _) -> storage
+    end
+  end
+
+  pfn wrap_projections(rows : Int, weights : List(Matrix), storage : List(MetalStorage),
+                       reversed : List(Matrix)) : Result(List(Matrix), String) do
+    match (weights, storage) do
+      (Nil, Nil) -> Ok(List.reverse(reversed))
+      (Cons(Resident(_, cols, _), rest), Cons(projected, tail)) ->
+        wrap_projections(rows, rest, tail, Cons(Resident(projected, rows, cols), reversed))
+      _ -> Err("Metal returned the wrong number of projections")
+    end
+  end
+
+  doc """Project a shared input against several resident weights in one Metal submission."""
+  fn matmul_many_transposed_rhs(left : Matrix, weights : List(Matrix)) : Result(List(Matrix), String) do
+    match left do
+      Resident(storage, rows, _) ->
+        let? outputs = metal_project_many_native(storage, List.map(weights, storage_of))
+        wrap_projections(rows, weights, outputs, [])
+    end
+  end
+end

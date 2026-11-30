@@ -10,7 +10,7 @@ manifest:
 
 ```toml
 [deps]
-tensor_metal = { git = "https://github.com/march-language/tensor_metal.git", tag = "v0.1.0", grant = ["IO.Foreign"] }
+tensor_metal = { git = "https://github.com/augur-ml/tensor_metal.git", tag = "v0.1.0", grant = ["IO.Foreign"] }
 
 [ffi]
 dependencies = ["tensor_metal"]

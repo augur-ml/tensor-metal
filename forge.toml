@@ -1,6 +1,6 @@
 [package]
-name = "tensor_metal"
-version = "0.1.0"
+name = "tensor-metal"
+version = "0.1.1"
 type = "lib"
 description = "FP32 matrix multiplication on Apple Metal"
 license = "MIT"

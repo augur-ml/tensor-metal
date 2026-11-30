@@ -10,10 +10,10 @@ manifest:
 
 ```toml
 [deps]
-tensor_metal = { git = "https://github.com/augur-ml/tensor_metal.git", tag = "v0.1.0", grant = ["IO.Foreign"] }
+tensor-metal = { registry = "forge", version = "0.1.1", grant = ["IO.Foreign"] }
 
 [ffi]
-dependencies = ["tensor_metal"]
+dependencies = ["tensor-metal"]
 ```
 
 Forge selects the Apple frameworks on macOS. On Linux, `available()` returns
